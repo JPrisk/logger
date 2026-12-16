@@ -1,0 +1,13 @@
+.tools/
+bin/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-*
+*.csv
+*.test
+coverage.*
+.DS_Store
+/storage/
