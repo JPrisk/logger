@@ -1,0 +1,47 @@
+{
+  "name": "timelog",
+  "version": "1.0.0",
+  "description": "Multi-tenant time tracking with a Cloudflare Worker, D1 and a Node.js CLI",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
+  "bin": {
+    "timelog": "dist/timelog.js"
+  },
+  "scripts": {
+    "timelog": "node src/cli/main.ts",
+    "tenant:create": "node scripts/tenant.ts",
+    "dev": "wrangler dev --local --types=false",
+    "db:create": "wrangler d1 create timelog --update-config=false",
+    "db:migrate": "wrangler d1 migrations apply timelog --local",
+    "db:migrate:remote": "wrangler d1 migrations apply timelog --remote",
+    "db:import:sqlite": "node scripts/import-sqlite.ts",
+    "build:cli": "node scripts/build.ts",
+    "build:worker": "wrangler deploy --dry-run --outdir dist/worker",
+    "build": "npm run build:cli && npm run build:worker",
+    "deploy": "wrangler deploy",
+    "demo": "npm run build && node scripts/demo.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build:worker && node --test tests/*.test.ts",
+    "e2e": "npm run build && node --test tests/e2e/*.test.ts",
+    "check": "npm run typecheck && npm run build && node --test tests/*.test.ts tests/e2e/*.test.ts"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^10.0.1",
+    "bcryptjs": "^3.0.3",
+    "commander": "^15.1.0",
+    "hono": "^5.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261216.1",
+    "@types/node": "^24.19.5",
+    "csv-parse": "^7.0.3",
+    "esbuild": "^0.28.2",
+    "miniflare": "5.20261216.0",
+    "typescript": "^7.1.2",
+    "wrangler": "4.176.0"
+  }
+}
