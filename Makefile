@@ -1,34 +1,29 @@
-GO := go
-ifneq ($(wildcard .tools/go/bin/go),)
-GO := .tools/go/bin/go
-export GOPATH := $(CURDIR)/.tools/gopath
-export GOCACHE := $(CURDIR)/.tools/cache
-endif
+DEMO_PORT ?= 8123
+.DEFAULT_GOAL := build
 
 .PHONY: build setup serve demo test check e2e
 
-build:
-	$(GO) build -o bin/timelogd .
-	$(GO) build -o bin/timelog ./cmd/timelog
+# Install the locked toolchain on a fresh checkout.
+node_modules/.package-lock.json: package.json package-lock.json
+	npm ci
+
+build: node_modules/.package-lock.json
+	npm run build
 
 setup: build
-	@umask 077; mkdir -p storage; \
-	if [ ! -e .env ]; then cp .env.example .env && bin/timelogd key:generate; fi
-	@umask 077; bin/timelogd migrate
+	npm run db:migrate
 
 serve: setup
-	@umask 077; exec bin/timelogd
+	npm run dev
 
-DEMO_PORT ?= 8123
-demo: build
-	@env -i PATH="$(PATH)" sh scripts/demo.sh "$(DEMO_PORT)"
+demo: node_modules/.package-lock.json
+	DEMO_PORT=$(DEMO_PORT) npm run demo
 
-test:
-	$(GO) test ./...
+test: node_modules/.package-lock.json
+	npm test
 
-check: test
-	$(GO) vet ./...
-	$(GO) mod verify
+check: node_modules/.package-lock.json
+	npm run check
 
-e2e: build
-	$(GO) test -tags=e2e -count=1 -v ./tests/e2e
+e2e: node_modules/.package-lock.json
+	npm run e2e

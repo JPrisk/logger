@@ -1,61 +1,106 @@
 # Timelog
 
-A multi-tenant time tracker with a [Laravel Go](https://laravel.com/go/docs) HTTP API and a standalone Go CLI. The API uses `go.laravel.com` v0.3.0. The default database is SQLite. PostgreSQL is supported for shared deployments.
+Timelog tracks project time for separate organizations. The API is a TypeScript [Cloudflare Worker](https://developers.cloudflare.com/workers/) with Hono and [D1](https://developers.cloudflare.com/d1/). The TypeScript CLI runs on Node.js and talks to either the local Worker or its deployed HTTPS URL.
+
+Use **Node.js 24.15+ on the 24.x line, or Node.js 26+**, with npm. The project pins Wrangler and the local Workers runtime in `package-lock.json`. Local development and tests use disposable or local storage and require no Cloudflare login.
 
 ## Try the demo
 
-With Go 1.27+ and Make, run the following from the project root.
-
 ```sh
-make demo
+npm ci
+npm run demo
 ```
 
-The demo uses a temporary SQLite database on `127.0.0.1:8123`. It creates two tenants, sample projects, entries and four signed-in profiles. Copy the printed `export TIMELOG_CONFIG_DIR=...` line into a **second terminal** in this directory. Then try these commands.
+The demo runs the Worker on `127.0.0.1:8123` with two tenants, sample projects, entries and four signed-in profiles. Copy the printed `export TIMELOG_CONFIG_DIR=...` line into a second terminal in this directory. Then try these commands.
 
 ```sh
-./bin/timelog --profile staff projects
-./bin/timelog --profile staff log -p 1 -d 45m --description "Design review"
-./bin/timelog --profile reporting entries
-./bin/timelog --profile reporting export --month "$(date +%Y-%m)" -o report.csv
-./bin/timelog --profile admin projects members 1
-./bin/timelog --profile other entries
+./dist/timelog.js --profile staff projects
+./dist/timelog.js --profile staff log -p 1 -d 45m --description "Design review"
+./dist/timelog.js --profile reporting entries
+./dist/timelog.js --profile reporting export --month "$(date +%Y-%m)" -o report.csv
+./dist/timelog.js --profile admin projects members 1
+./dist/timelog.js --profile other entries
 ```
 
-The `other` profile belongs to the second tenant. Press Ctrl+C in the first terminal to stop the demo and remove its database and login profiles. Run `unset TIMELOG_CONFIG_DIR` in the second terminal before using your regular logins. A CSV you saved stays on disk. The demo requires a POSIX shell, curl and OpenSSL. Use `make demo DEMO_PORT=8124` if the default port is busy.
+The `other` profile belongs to the second tenant. Press Ctrl+C in the first terminal to stop the demo and remove the database and profiles. Run `unset TIMELOG_CONFIG_DIR` in the second terminal before using regular logins. Saved reports stay on disk. To choose another port, run `DEMO_PORT=8124 npm run demo`.
 
-## Start a persistent workspace
+## Start a persistent local workspace
 
-The Makefile uses `.tools/go/bin/go` when present and otherwise uses `go` on your PATH. Both binaries build from this Go module. No PHP, Composer, Node.js or separate database service is needed for the SQLite setup.
-
-1. Build, generate a local `.env` on first use, and run the migrations.
+1. Install, build the CLI and migrate local D1. Local state lives in `.wrangler/state/`.
 
    ```sh
-   make setup
+   npm ci
+   npm run build:cli
+   npm run db:migrate
    ```
 
-2. Create an organization and its first admin. Choose a unique tenant slug and supply your own details. The password prompt is hidden. Passwords must contain at least 12 characters and at most 72 bytes.
+2. Create an organization and its first admin. The operator command prompts for a hidden password of at least 12 characters and at most 72 bytes. To bring over an existing SQLite database, use [the import instructions](#import-an-existing-sqlite-workspace) in place of this step.
 
    ```sh
-   ./bin/timelogd tenant:create --slug acme --name "Acme Studio" \
-       --admin "Alex Morgan" --email alex@example.com
+   npm run tenant:create -- --slug acme --name "Acme Studio" \
+     --admin "Alex Morgan" --email alex@example.com
    ```
 
-3. Start the API in this terminal. On subsequent starts, `make serve` also rebuilds the app and applies pending migrations.
+3. Start the local Worker. Use this command again on subsequent starts.
 
    ```sh
-   ./bin/timelogd
+   npm run dev
    ```
 
-4. In a second terminal at the project root, sign in with that password.
+4. In a second terminal, use the bundled CLI. The alias below is for the current shell. You can also run `npm run --silent timelog -- <command>` directly from the TypeScript sources.
 
    ```sh
-   export PATH="$PWD/bin:$PATH"
+   alias timelog="$PWD/dist/timelog.js"
    timelog login --tenant acme --email alex@example.com
    timelog whoami
    timelog --help
    ```
 
-Repeat `tenant:create` on the server with another slug for a separate organization. The same email can belong to different tenants. Users sign in with a slug, email and password. The API derives the tenant for every subsequent request from the authenticated session. An admin has no access to other tenants.
+Repeat `tenant:create` with another slug for a separate organization. Email addresses are unique within a tenant. After login the API takes the tenant from the authenticated session. An admin has no access to other tenants.
+
+## Deploy to Cloudflare
+
+Only the API runs on Cloudflare. Keep the CLI on the machines that use it. **Use Workers Paid for this configuration.** Password verification uses scrypt with 32 MiB of working memory and can exceed the [Workers Free CPU allowance](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). Keep the `nodejs_compat` flag enabled for [Node crypto](https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/).
+
+1. Install dependencies with `npm ci` and verify the project with `npm run check`. Authenticate Wrangler and create the D1 database once.
+
+   ```sh
+   npx wrangler login
+   npm run db:create
+   ```
+
+2. Check that the selected Cloudflare account owns the intended `timelog` database. [wrangler.jsonc](wrangler.jsonc) binds it as `DB` by name. The pinned Wrangler can [resolve the binding on deploy](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning). You can also set `database_id` to the returned UUID explicitly. Leave `preview_database_id` set to `timelog-local` for local development.
+
+3. Apply the [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/) to the remote database. Create the first tenant or import a previous workspace into the empty database.
+
+   ```sh
+   npm run db:migrate:remote
+   npm run tenant:create -- --remote --slug acme --name "Acme Studio" \
+     --admin "Alex Morgan" --email alex@example.com
+   ```
+
+4. Publish the Worker. Use the HTTPS origin printed by Wrangler in place of the example below.
+
+   ```sh
+   npm run deploy
+   export TIMELOG_URL="https://timelog.<your-subdomain>.workers.dev"
+   curl -fsS "$TIMELOG_URL/up"
+   ./dist/timelog.js --profile production login --tenant acme --email alex@example.com
+   ./dist/timelog.js --profile production whoami
+   ```
+
+Subsequent releases use `npm run check`, `npm run db:migrate:remote` and `npm run deploy`. The build uses `wrangler deploy --dry-run` and never publishes. The operator command hashes passwords locally and submits one atomic tenant-and-admin insert to D1 through Wrangler. There is no public provisioning endpoint. The Worker needs only its D1 binding. Keep Cloudflare credentials out of source control.
+
+## Import an existing SQLite workspace
+
+The Worker uses D1 in place of the former SQLite file or PostgreSQL server. To migrate the Go app's SQLite database, stop writes, back up the source, and apply the D1 migrations to an **empty** target. Skip `tenant:create` when importing. Rehearse locally before using `--remote`.
+
+```sh
+npm run db:migrate
+npm run db:import:sqlite -- storage/timelog.sqlite
+```
+
+For a separate empty production database, use `npm run db:migrate:remote` and `npm run db:import:sqlite -- storage/timelog.sqlite --remote`. The importer opens the source read-only. It copies tenants, users, projects, assignments, entries, comments and closed months with their original IDs and display snapshots. It omits cached data and sessions. Sign in again with the original passwords. Successful logins upgrade imported bcrypt hashes to scrypt. Compare row counts and closed CSV reports with the original before switching users over. Direct PostgreSQL import is outside this tool's scope.
 
 ## Permissions
 
@@ -147,10 +192,12 @@ The API rejects attempts to demote or disable the last active admin. Disabling a
 
 ## Profiles and scripts
 
+In an interactive terminal, run `timelog` for a menu. Commands like `timelog log` can ask for missing fields and show live project or entry choices. Complete commands run directly. The prompts use stderr. Disable prompts with `--no-input`, `TIMELOG_NO_INPUT=1`, or `--json`. In scripts, use `--password-stdin` for secrets and `--yes` for destructive operations.
+
 - Use `--json` for structured results. Login prints identity details and keeps the token out of standard output. CSV export always produces CSV.
 - `TIMELOG_PROFILE` sets the default named login. `TIMELOG_CONFIG_DIR` overrides the profile directory, which otherwise lives under the OS user configuration directory in `timelog`.
 - Add `--server https://time.example.com` to the login command to select a remote API. You can also set `TIMELOG_URL` for login. Each saved token stays bound to its original server. Plain HTTP is limited to loopback addresses.
-- Use `--password-stdin` with `tenant:create`, `login`, `users add` or `users edit` to read a password from a pipe. A saved profile holds a bearer token with a 30-day expiry. Treat the profile file as a secret. `timelog logout` revokes the current token and removes that profile.
+- Use `--password-stdin` with `npm run tenant:create --`, `login`, `users add` or `users edit` to read a password from a pipe. A saved profile holds a bearer token with a 30-day expiry. Treat the profile file as a secret. `timelog logout` revokes the current token and removes that profile.
 - `timelog entries --help` and `timelog help users edit` work before login.
 
 ## HTTP API
@@ -188,13 +235,22 @@ For example, `POST /api/entries` accepts this body.
 
 The list and export routes accept `week`, `month`, `from`, `to`, `project_id` and `user_id` query parameters. A missing or expired token returns 401. Role restrictions return 403. Out-of-scope records return 404. Locked months and duplicate resources return 409. Invalid fields return 422.
 
-## Configuration and verification
-
-Set `DATABASE_URL` in `.env` before migrating. The default is `sqlite:storage/timelog.sqlite`. For PostgreSQL, use a connection URL such as `postgres://user:password@localhost:5432/timelog`. Keep the key and database credentials private. For a deployed service, use a unique `APP_KEY`, `APP_ENV=production`, `APP_DEBUG=false`, your HTTPS `APP_URL` and an HTTPS reverse proxy. Apply migrations with `bin/timelogd migrate --force` during deployment. Laravel Go is in beta, and the dependency is pinned in `go.mod`.
+## Verification and layout
 
 ```sh
-make check       # unit and API tests, go vet, module checksum verification
-make e2e         # starts temporary servers and exercises the compiled CLI
+npm run typecheck  # strict TypeScript checks
+npm run build      # dist/timelog.js and a Wrangler dry run in dist/worker
+npm test           # unit tests and HTTP tests against local Workers and D1
+npm run e2e        # compiled CLI against a temporary loopback Worker
+npm run check      # all checks and builds
 ```
 
-Unit and API tests default to isolated in-memory SQLite databases. Set `TIMELOG_TEST_DATABASE_URL` to a dedicated PostgreSQL test connection to run the API suite there. Laravel's test runner creates separate test databases and requires permission to do so. The end-to-end tests always use temporary SQLite files and loopback ports.
+Make shortcuts remain available for `setup`, `serve`, `build`, `demo`, `test`, `e2e` and `check`. Use `make demo DEMO_PORT=8124` to choose a demo port.
+
+- `src/worker/` contains the Hono routes, session checks, tenant-scoped queries, and streaming JSON and CSV responses.
+- `src/cli/` contains the Commander client, interactive prompts, profile storage and presentation.
+- `src/shared/` holds the API types, calendar rules, password hashing and input validation.
+- `migrations/` contains the D1 schema, including tenant-aware foreign keys, access revocation and closure triggers. A closure computes totals and snapshots historical labels in one statement. Competing writes are either counted or rejected.
+- `scripts/` contains the CLI build, demo, tenant setup and optional SQLite import. The local tests and demo use the Wrangler bundle with Miniflare and isolated D1 state.
+
+The Worker reads entry and comment rows in pages of 256 to limit memory use. Very large reports are subject to [D1 request and query limits](https://developers.cloudflare.com/d1/platform/limits/). Use narrower inclusive date ranges for large exports.

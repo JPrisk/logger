@@ -1,5 +1,12 @@
 .tools/
 bin/
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+*.tsbuildinfo
+*.log
 .env
 .env.*
 !.env.example
